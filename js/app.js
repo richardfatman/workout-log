@@ -1,10 +1,9 @@
 import { S, load, uid, exById, saveActive, saveWorkout, deleteWorkout, saveExercise, saveRoutine, deleteRoutine, setSettings, exportData, importData } from './store.js';
 import { h, icon, toast, sheet, choose, segmented, fmt, compact, day, shortDay, monthYear, time, clock, duration, parseNum } from './ui.js';
 import { MUSCLES, TYPES } from './data.js';
-import { RANGES, METRICS, rangeOf, inRange, startOfWeek, volume, setCount, minutes, working, lastSets, exerciseHistory, records, repRecords, estimateKcal, shortcutURL, toCSV } from './calc.js';
+import { RANGES, METRICS, rangeOf, inRange, startOfWeek, volume, setCount, minutes, working, lastSets, exerciseHistory, records, repRecords, estimateKcal, shortcutURL, timerURL, toCSV } from './calc.js';
 import { CARDS, cardLayout, metricText } from './stats.js';
 import { lineChart } from './charts.js';
-import { CUTOFF, alertsSupported, enableAlerts, disableAlerts, refreshAlerts, scheduleAlert, cancelAlert } from './push.js';
 
 const root = document.getElementById('app');
 const tabs = document.getElementById('tabs');
@@ -193,7 +192,7 @@ async function finish() {
   }
   w.kcal = estimateKcal(minutes(w), S.settings.bodyweight, S.settings.unit, S.settings.met);
   try { await saveWorkout(w); } catch (e) { toast('Could not save: ' + e.message); return; } // the live copy is kept
-  stopRest(); // before clearing the workout, so a waiting alert is dropped too
+  stopRest(); // first, so it can still say if the iPhone timer is running
   S.active = null;
   saveActive();
   navigator.storage?.persist?.();
@@ -439,15 +438,6 @@ function settings() {
   const set = (patch) => setSettings(patch).then(render);
   const toggle = (label, key, hint) => h('label.row', h('span.grow', label, hint && h('span.muted.small', hint)), h('input', { type: 'checkbox', role: 'switch', checked: s[key], onchange: (e) => set({ [key]: e.target.checked }) }));
   const number = (label, key, hint, { min = 1, dec = false } = {}) => { const el = h('input', { inputmode: dec ? 'decimal' : 'numeric', value: s[key] ?? '', 'aria-label': label, onchange: () => { const v = parseNum(el.value); set({ [key]: v >= min ? v : key === 'bodyweight' ? null : s[key] }); } }); return h('label.row', h('span.grow', label, hint && h('span.muted.small', hint)), el); };
-  const alertRow = () => h('label.row', h('span.grow', 'Alert when the app is closed', h('span.muted.small', alertsSupported()
-    ? ['Sends a notification within about 5 seconds of the end. Needs a signal, and uses the free service ', h('a.accent', { href: 'https://docs.ntfy.sh/privacy/', target: '_blank', rel: 'noopener' }, 'ntfy.sh'), ', which gets the rest length but no workout data.']
-    : 'Open the app from your Home Screen icon to turn this on.')),
-  h('input', { type: 'checkbox', role: 'switch', checked: !!s.alerts, disabled: !alertsSupported(), onchange: async (e) => {
-    const box = e.target;
-    box.disabled = true;
-    try { if (box.checked) { await enableAlerts(); toast('Rest alerts are on'); } else await disableAlerts(); } catch (err) { toast(err instanceof TypeError ? 'No connection. Try again with a signal.' : err.message); }
-    render();
-  } }));
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
     const f = file.files[0];
     file.value = '';
@@ -458,7 +448,9 @@ function settings() {
     h('div.head', h('h2', 'Logging')),
     h('div.card.list', h('div.row', h('span.grow', 'Units'), segmented([['kg', 'kg'], ['lb', 'lb']], s.unit, (v) => set({ unit: v }), 'Units')),
       number('Rest timer in seconds', 'rest', 'You start it from the bar at the bottom of a workout', { min: 5 }),
-      toggle('Rest timer sound', 'sound', 'Plays while the app is open'), alertRow(), toggle('Keep screen on', 'awake', 'During a workout')),
+      toggle('Rest timer sound', 'sound', 'Plays while the app is open'),
+      toggle('Use the iPhone timer', 'iphoneTimer', 'Rings even when the phone is locked or the app is closed. Set up its shortcut first.'),
+      h('a.row', { href: '#/timer' }, h('span.grow', h('b', 'Set up the timer shortcut')), icon('chevron', 'muted')), toggle('Keep screen on', 'awake', 'During a workout')),
     h('div.head', h('h2', 'Apple Fitness')),
     h('div.card.list', h('a.row', { href: '#/setup' }, h('span.grow', h('b', 'Set up the shortcut')), icon('chevron', 'muted')),
       toggle('Send when I finish', 'autoSend', 'Turn on once the test in setup works'),
@@ -500,6 +492,27 @@ function setup() {
       h('li', 'If your Apple Watch already records the session, don’t send it from here too, or it counts twice.'))));
 }
 
+function timerSetup() {
+  const nameIn = h('input', { value: S.settings.timerShortcut, 'aria-label': 'Shortcut name', autocapitalize: 'off', onchange: () => { setSettings({ timerShortcut: nameIn.value.trim() || 'Rest Timer' }); } });
+  const b = (t) => h('b', t);
+  return page('iPhone timer', { back: '#/settings' },
+    h('p', 'A web app can’t ring once you leave it. The iPhone’s own timer can, and it needs no signal. Build this shortcut once and Start rest will use it.'),
+    h('section.card', h('h2', '1. Name it'), h('p', 'In the Shortcuts app, tap + and give the new shortcut exactly this name:'), nameIn),
+    h('section.card', h('h2', '2. Add these actions in order'), h('ol',
+      h('li', b('Get Numbers from Input'), '. Tap the blank and choose Shortcut Input.'),
+      h('li', b('Start Timer'), ' (from the Clock app). Set the length to Numbers and the unit to seconds.'))),
+    h('section.card', h('h2', '3. Test it'), h('p', 'This starts a 10-second timer. Lock the phone straight away and wait for it to ring.'),
+      h('button.btn.primary.big', { onclick: () => openURL(timerURL(S.settings.timerShortcut, 10)) }, 'Start a 10-second timer'),
+      h('p', 'If it rings, turn on ', b('Use the iPhone timer'), ' in Settings.')),
+    h('section.card', h('h2', 'Good to know'), h('ul',
+      h('li', 'Starting a rest opens Shortcuts for a moment. Tap the back arrow at the top left of the screen to return here.'),
+      h('li', 'To end a rest early, stop the timer on the Lock Screen or in Clock. This app can’t stop it for you.'))),
+    h('section.card', h('h2', 'Start a rest without leaving this app'), h('ol',
+      h('li', 'Make a second shortcut with only ', b('Start Timer'), ', set to your usual rest.'),
+      h('li', 'In iPhone Settings, go to Accessibility, Touch, Back Tap, Double Tap and pick that shortcut.'),
+      h('li', 'Tap the back of your phone twice to start a rest. It always uses the length you set there.'))));
+}
+
 // ---------- rest timer ----------
 const restBar = document.getElementById('rest');
 const restLength = () => (S.settings.rest > 0 ? S.settings.rest : 120);
@@ -507,24 +520,21 @@ let audio;
 function startRest() {
   // Sound has to be unlocked by a tap, and this is one.
   if (S.settings.sound) { try { audio ||= new AudioContext(); audio.resume().catch(() => {}); } catch { /* no audio, the bar still shows */ } }
-  S.active.rest = { end: Date.now() + restLength() * 1000, total: restLength() };
-  restChanged();
-}
-function restChanged() {
+  const seconds = restLength();
+  S.active.rest = { end: Date.now() + seconds * 1000, total: seconds, iphone: S.settings.iphoneTimer };
   saveActive();
   tick();
-  const r = S.active.rest;
-  if (!S.settings.alerts) return;
-  scheduleAlert(r.end).then((set) => { r.alert = set; saveActive(); })
-    .catch(() => { if (S.active?.rest === r) toast('No connection. This rest will only beep with the app open.'); });
+  if (S.settings.iphoneTimer) openURL(timerURL(S.settings.timerShortcut, seconds));
 }
 function stopRest() {
-  const r = S.active?.rest;
-  if (r) { delete S.active.rest; saveActive(); dropAlert(r); }
+  if (S.active?.rest) {
+    if (S.active.rest.iphone) toast('The iPhone timer is still running. Stop it on the Lock Screen or in Clock.');
+    delete S.active.rest;
+    saveActive();
+  }
   tick();
 }
-function dropAlert(r) { if (S.settings.alerts && r.alert !== false) { r.alert = false; cancelAlert().catch(() => {}); } }
-function adjustRest(sec) { const r = S.active.rest; r.end += sec * 1000; r.total = Math.max(1, r.total + sec); if (r.end <= Date.now()) stopRest(); else restChanged(); }
+function adjustRest(sec) { const r = S.active.rest; r.end += sec * 1000; r.total = Math.max(1, r.total + sec); saveActive(); tick(); }
 function adjustLength(sec) { setSettings({ rest: Math.min(900, Math.max(15, restLength() + sec)) }); tick(); }
 function beep() {
   if (!S.settings.sound || audio?.state !== 'running') return;
@@ -535,17 +545,18 @@ const restFill = h('span.rest-fill');
 const restIdle = h('span');
 const idleBar = h('div.rest-idle', h('button.btn', { onclick: () => adjustLength(-15), 'aria-label': 'Shorter rest' }, '−15'),
   h('button.btn.primary.grow', { onclick: startRest }, restIdle), h('button.btn', { onclick: () => adjustLength(15), 'aria-label': 'Longer rest' }, '+15'));
-const runBar = h('div.rest-run', restFill, restText, h('button', { onclick: () => adjustRest(-15) }, '−15'), h('button', { onclick: () => adjustRest(15) }, '+15'), h('button', { onclick: stopRest }, 'Stop'));
+const restAdjust = [h('button', { onclick: () => adjustRest(-15) }, '−15'), h('button', { onclick: () => adjustRest(15) }, '+15')];
+const runBar = h('div.rest-run', restFill, restText, restAdjust, h('button', { onclick: stopRest }, 'Stop'));
 restBar.append(idleBar, runBar);
 function tick() {
   document.querySelectorAll('[data-elapsed]').forEach((el) => { el.textContent = clock((Date.now() - el.dataset.elapsed) / 1000); });
   const r = S.active?.rest;
   if (r) {
     const left = (r.end - Date.now()) / 1000;
-    if (left <= 0) { if (left > -3) { beep(); toast('Rest over'); } delete S.active.rest; saveActive(); }
+    if (left <= 0) { if (left > -3) { if (!r.iphone) beep(); toast('Rest over'); } delete S.active.rest; saveActive(); }
     else {
-      if (left <= CUTOFF && document.visibilityState === 'visible') dropAlert(r); // the app is open, so it beeps by itself
       restText.textContent = clock(Math.ceil(left));
+      restAdjust.forEach((el) => { el.hidden = !!r.iphone; }); // the iPhone timer can't be changed from here
       restFill.style.width = Math.min(100, (left / r.total) * 100) + '%';
     }
   }
@@ -557,9 +568,6 @@ function tick() {
   restBar.hidden = !running && !idle;
   document.body.classList.toggle('resting', running || idle);
 }
-// Back in the app: alerts that already did their job don't need to stay on the lock screen.
-const clearAlerts = () => navigator.serviceWorker?.getRegistration().then((reg) => reg?.getNotifications?.()).then((list) => list?.forEach((n) => n.close())).catch(() => {});
-
 let lock;
 async function keepAwake() {
   if (!S.settings.awake || !S.active || document.visibilityState !== 'visible' || (lock && !lock.released)) return;
@@ -568,12 +576,11 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', () => {
   tick();
   if (location.hash === '#/workout') keepAwake();
-  if (document.visibilityState === 'visible') clearAlerts();
 });
 
 // ---------- router ----------
-const routes = { '': home, workout, history: historyPage, w: detail, edit, stats, exercises: exerciseList, ex: exercisePage, routine, settings, setup };
-const tabOf = { '': '', workout: '', routine: '', history: 'history', w: 'history', edit: 'history', stats: 'stats', exercises: 'stats', ex: 'stats', settings: 'settings', setup: 'settings' };
+const routes = { '': home, workout, history: historyPage, w: detail, edit, stats, exercises: exerciseList, ex: exercisePage, routine, settings, setup, timer: timerSetup };
+const tabOf = { '': '', workout: '', routine: '', history: 'history', w: 'history', edit: 'history', stats: 'stats', exercises: 'stats', ex: 'stats', settings: 'settings', setup: 'settings', timer: 'settings' };
 function render() {
   const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
   const view = routes[name] || home;
@@ -611,8 +618,10 @@ try {
   if (standalone()) navigator.storage?.persist?.();
   render();
   setInterval(tick, 500);
-  refreshAlerts();
-  clearAlerts();
+  if (S.settings.alerts) { // left over from a version that sent alerts through ntfy.sh
+    setSettings({ alerts: undefined });
+    navigator.serviceWorker?.ready.then((reg) => reg.pushManager?.getSubscription()).then((sub) => sub?.unsubscribe()).catch(() => {});
+  }
 } catch (e) {
   root.replaceChildren(h('main', empty('Couldn’t open your log', `${e?.message || e}. Close the app and open it again. Private browsing can also block storage.`)));
 }

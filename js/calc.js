@@ -172,10 +172,14 @@ export function localStamp(t) {
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
 
+const runShortcut = (name, text) => `shortcuts://run-shortcut?name=${encodeURIComponent(name)}&input=text&text=${encodeURIComponent(text)}`;
+
+// The rest timer shortcut gets the length in seconds and nothing else.
+export const timerURL = (name, seconds) => runShortcut(name, String(seconds));
+
 // The keys here are the ones the iOS Shortcut reads: start, minutes, calories.
 export function shortcutURL(name, { start, mins, kcal }) {
-  const text = JSON.stringify({ start: localStamp(start), minutes: mins, calories: Math.round(kcal || 0) });
-  return `shortcuts://run-shortcut?name=${encodeURIComponent(name)}&input=text&text=${encodeURIComponent(text)}`;
+  return runShortcut(name, JSON.stringify({ start: localStamp(start), minutes: mins, calories: Math.round(kcal || 0) }));
 }
 
 // ---- CSV ----

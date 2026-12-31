@@ -20,7 +20,6 @@ There is no build step. Edit a file, push, and the app updates on its next launc
 | How numbers are calculated (1RM, volume, records, calories) | `js/calc.js` |
 | Built-in exercises | `js/data.js` |
 | Screens, the workout flow and the rest timer | `js/app.js` |
-| Rest alerts when the app is closed | `js/push.js` |
 | Colors and layout | `css/app.css` |
 
 New files also need adding to `FILES` in `sw.js` to work offline.
@@ -42,9 +41,9 @@ The app opens `shortcuts://run-shortcut` with this text as input:
 {"start": "2026-12-30 18:05", "minutes": 62, "calories": 210}
 ```
 
-## Rest alerts
+## Rest timer
 
-With **Settings → Alert when the app is closed** on, starting a rest asks [ntfy.sh](https://ntfy.sh) to send this phone a notification when it ends. ntfy.sh gets a random topic name, the rest length and the phone's push address, but no workout data. Alerts arrive within about 5 seconds of the end and need a signal. To use your own ntfy server, change `SERVER` in `js/push.js`.
+The app can't make a sound once it's closed, so it can start the iPhone's own timer instead: build the shortcut under **Settings → Set up the timer shortcut**, then turn on **Use the iPhone timer**. The app opens `shortcuts://run-shortcut` with the rest length in seconds as the input text.
 
 ## Run locally
 

@@ -13,7 +13,8 @@ const DEFAULTS = {
   met: 3.5,
   rest: 120,
   sound: true,
-  alerts: null, // { topic } once rest alerts are on, see push.js
+  iphoneTimer: false, // start rests through the shortcut named below
+  timerShortcut: 'Rest Timer',
   awake: true,
   shortcut: 'Log Gym Workout',
   autoSend: false,
@@ -92,8 +93,7 @@ export async function setSettings(patch) {
 // ---- backup ----
 export const exportData = () => ({
   app: 'workout-log', version: 1, exportedAt: new Date().toISOString(),
-  settings: { ...S.settings, alerts: null }, // alerts belong to this phone
-  exercises: S.exercises, routines: S.routines, workouts: S.workouts,
+  settings: S.settings, exercises: S.exercises, routines: S.routines, workouts: S.workouts,
 });
 
 const num = (v) => v == null || Number.isFinite(v);
@@ -111,7 +111,7 @@ export async function importData(d) {
     d.workouts.forEach((x) => s('workouts').put(x));
     d.exercises.forEach((x) => s('exercises').put(x));
     d.routines.forEach((x) => s('routines').put(x));
-    if (fresh && d.settings) s('kv').put({ ...DEFAULTS, ...d.settings, alerts: S.settings.alerts }, 'settings');
+    if (fresh && d.settings) s('kv').put({ ...DEFAULTS, ...d.settings }, 'settings');
   });
   await load();
   return d.workouts.length;
