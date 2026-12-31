@@ -4,6 +4,7 @@ import { MUSCLES, TYPES } from './data.js';
 import { RANGES, METRICS, rangeOf, inRange, startOfWeek, volume, setCount, minutes, working, lastSets, exerciseHistory, records, repRecords, estimateKcal, shortcutURL, toCSV } from './calc.js';
 import { CARDS, cardLayout, metricText } from './stats.js';
 import { lineChart } from './charts.js';
+import { CUTOFF, alertsSupported, enableAlerts, disableAlerts, refreshAlerts, scheduleAlert, cancelAlert } from './push.js';
 
 const root = document.getElementById('app');
 const tabs = document.getElementById('tabs');
@@ -111,10 +112,16 @@ function editor(w, { live }) {
         const missing = cols.findIndex(([key]) => (key === 'w' ? ex.type === 'weight' && s.w == null : !(s[key] > 0)));
         if (missing >= 0) { redraw(); toast(`Enter ${cols[missing][0] === 'w' ? 'a weight' : cols[missing][0] === 'r' ? 'reps' : 'seconds'} first`); list.children[index].querySelectorAll('.set:not(.labels)')[i].querySelectorAll('input')[missing].focus(); return; }
         s.done = true;
-        if (live) { s.at = Date.now(); startRest(); }
+        if (live) s.at = Date.now();
         redraw();
       };
       const n = item.sets.slice(0, i + 1).filter((x) => !x.warm).length;
+      const editNote = async () => {
+        const t = await askText(`Note for ${ex.name}, ${s.warm ? 'warm-up' : `set ${n}`}`, s.note);
+        if (t == null) return;
+        if (t) s.note = t; else delete s.note;
+        redraw();
+      };
       return h('div.set' + (s.done ? '.done' : ''),
         h('button.num', { 'aria-label': `Set ${i + 1} options`, onclick: async () => {
           const a = await choose(`${ex.name}, set ${i + 1}`, null, [{ label: s.warm ? 'Make it a working set' : 'Make it a warm-up', value: 'warm' }, { label: 'Delete set', value: 'del', kind: 'danger' }]);
@@ -122,9 +129,11 @@ function editor(w, { live }) {
           if (a === 'del') item.sets.splice(i, 1);
           if (a) redraw();
         } }, s.warm ? 'W' : n),
-        h('span.prev', hi && last.includes(hi) ? (ex.type === 'time' ? `${hi.t} s` : hi.w ? `${fmt(hi.w)} × ${hi.r}` : `${hi.r}`) : '–'),
+        h('span.prev', hi && last.includes(hi) ? (ex.type === 'time' ? `${hi.t} s` : hi.w ? `${fmt(hi.w)}×${hi.r}` : `${hi.r}`) : '–'),
         inputs,
-        h('button.tick-btn', { onclick: toggle, 'aria-pressed': String(s.done), 'aria-label': `Complete set ${i + 1}` }, icon('check')));
+        h('button.note-btn' + (s.note ? '.accent' : ''), { onclick: editNote, 'aria-label': `${s.note ? 'Edit' : 'Add'} note for set ${i + 1}` }, icon('note')),
+        h('button.tick-btn', { onclick: toggle, 'aria-pressed': String(s.done), 'aria-label': `Complete set ${i + 1}` }, icon('check')),
+        s.note && h('button.set-note', { onclick: editNote }, s.note));
     };
 
     return h('section.card.exercise',
@@ -140,9 +149,11 @@ function editor(w, { live }) {
         } }, icon('more'))),
       item.note && h('p.muted.small', item.note),
       h('div.sets' + (cols.length === 1 ? '.one' : ''),
-        h('div.set.labels', h('span', 'Set'), h('span', 'Last time'), cols.map(([, l]) => h('span', l)), h('span')),
+        h('div.set.labels', h('span', 'Set'), h('span', 'Last'), cols.map(([, l]) => h('span', l)), h('span'), h('span')),
         item.sets.map(row)),
-      h('button.link', { onclick: () => { item.sets.push(blank(1)[0]); redraw(); } }, 'Add set'));
+      h('div.set-actions',
+        h('button.link', { onclick: () => { item.sets.push(blank(1)[0]); redraw(); } }, 'Add set'),
+        h('button.link', { onclick: () => { item.sets.splice(item.sets.findLastIndex((s) => s.warm) + 1, 0, blank(1, [true])[0]); redraw(); } }, 'Add warm-up')));
   }
 
   list.append(...w.items.map(card), addButton());
@@ -162,7 +173,7 @@ function workout() {
     h('header.live', h('button.icon-btn', { onclick: () => go('#/'), 'aria-label': 'Back' }, icon('back')),
       h('span.elapsed', { 'data-elapsed': S.active.start }), h('button.btn.primary', { onclick: finish }, 'Finish')),
     h('main', name, list, note, h('button.btn.danger.quiet', { onclick: async () => {
-      if (await choose('Discard this workout?', 'Nothing from this session will be saved.', [{ label: 'Discard workout', value: true, kind: 'danger' }])) { S.active = null; saveActive(); stopRest(); go('#/'); }
+      if (await choose('Discard this workout?', 'Nothing from this session will be saved.', [{ label: 'Discard workout', value: true, kind: 'danger' }])) { stopRest(); S.active = null; saveActive(); go('#/'); }
     } }, 'Discard workout')),
   ];
 }
@@ -182,9 +193,9 @@ async function finish() {
   }
   w.kcal = estimateKcal(minutes(w), S.settings.bodyweight, S.settings.unit, S.settings.met);
   try { await saveWorkout(w); } catch (e) { toast('Could not save: ' + e.message); return; } // the live copy is kept
+  stopRest(); // before clearing the workout, so a waiting alert is dropped too
   S.active = null;
   saveActive();
-  stopRest();
   navigator.storage?.persist?.();
   location.replace('#/w/' + w.id);
   if (S.settings.autoSend) sendToFitness(w);
@@ -230,7 +241,7 @@ function detail(id) {
       w.sentAt ? h('p.muted.small', `Handed to Shortcuts ${day(w.sentAt)}, ${time(w.sentAt)}.`) : h('a.link', { href: '#/setup' }, 'First time? Set up the shortcut')),
     w.note && h('section.card', h('h2', 'Note'), h('p', w.note)),
     w.items.map((it) => { const ex = exById(it.exId); let n = 0; return h('section.card', h('a.ex-name', { href: '#/ex/' + ex.id }, ex.name), it.note && h('p.muted.small', it.note),
-      it.sets.map((s) => h('div.line', h('span.muted', s.warm ? 'Warm-up' : `Set ${++n}`), h('span', setText(s, ex.type, w.unit))))); }));
+      it.sets.map((s) => h('div.line', h('span.muted', s.warm ? 'Warm-up' : `Set ${++n}`), h('span', setText(s, ex.type, w.unit)), s.note && h('span.muted.small.line-note', s.note)))); }));
 }
 
 function edit(id) {
@@ -296,7 +307,7 @@ async function customize() {
 // ---------- exercises ----------
 function exerciseList() {
   const counts = new Map();
-  for (const w of S.workouts) for (const it of w.items) counts.set(it.exId, (counts.get(it.exId) || 0) + 1);
+  for (const w of S.workouts) for (const it of w.items) if (working(it).length) counts.set(it.exId, (counts.get(it.exId) || 0) + 1);
   const out = h('div');
   const q = h('input.search', { type: 'search', placeholder: 'Search exercises', 'aria-label': 'Search exercises', oninput: draw });
   function draw() {
@@ -428,6 +439,15 @@ function settings() {
   const set = (patch) => setSettings(patch).then(render);
   const toggle = (label, key, hint) => h('label.row', h('span.grow', label, hint && h('span.muted.small', hint)), h('input', { type: 'checkbox', role: 'switch', checked: s[key], onchange: (e) => set({ [key]: e.target.checked }) }));
   const number = (label, key, hint, { min = 1, dec = false } = {}) => { const el = h('input', { inputmode: dec ? 'decimal' : 'numeric', value: s[key] ?? '', 'aria-label': label, onchange: () => { const v = parseNum(el.value); set({ [key]: v >= min ? v : key === 'bodyweight' ? null : s[key] }); } }); return h('label.row', h('span.grow', label, hint && h('span.muted.small', hint)), el); };
+  const alertRow = () => h('label.row', h('span.grow', 'Alert when the app is closed', h('span.muted.small', alertsSupported()
+    ? ['Sends a notification within about 5 seconds of the end. Needs a signal, and uses the free service ', h('a.accent', { href: 'https://docs.ntfy.sh/privacy/', target: '_blank', rel: 'noopener' }, 'ntfy.sh'), ', which gets the rest length but no workout data.']
+    : 'Open the app from your Home Screen icon to turn this on.')),
+  h('input', { type: 'checkbox', role: 'switch', checked: !!s.alerts, disabled: !alertsSupported(), onchange: async (e) => {
+    const box = e.target;
+    box.disabled = true;
+    try { if (box.checked) { await enableAlerts(); toast('Rest alerts are on'); } else await disableAlerts(); } catch (err) { toast(err instanceof TypeError ? 'No connection. Try again with a signal.' : err.message); }
+    render();
+  } }));
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
     const f = file.files[0];
     file.value = '';
@@ -437,8 +457,8 @@ function settings() {
   return page('Settings', {},
     h('div.head', h('h2', 'Logging')),
     h('div.card.list', h('div.row', h('span.grow', 'Units'), segmented([['kg', 'kg'], ['lb', 'lb']], s.unit, (v) => set({ unit: v }), 'Units')),
-      number('Rest timer in seconds', 'rest', 'Starts when you tick a set. 0 turns it off.', { min: 0 }),
-      toggle('Rest timer sound', 'sound', 'Plays only while the app is open'), toggle('Keep screen on', 'awake', 'During a workout')),
+      number('Rest timer in seconds', 'rest', 'You start it from the bar at the bottom of a workout', { min: 5 }),
+      toggle('Rest timer sound', 'sound', 'Plays while the app is open'), alertRow(), toggle('Keep screen on', 'awake', 'During a workout')),
     h('div.head', h('h2', 'Apple Fitness')),
     h('div.card.list', h('a.row', { href: '#/setup' }, h('span.grow', h('b', 'Set up the shortcut')), icon('chevron', 'muted')),
       toggle('Send when I finish', 'autoSend', 'Turn on once the test in setup works'),
@@ -482,41 +502,74 @@ function setup() {
 
 // ---------- rest timer ----------
 const restBar = document.getElementById('rest');
+const restLength = () => (S.settings.rest > 0 ? S.settings.rest : 120);
 let audio;
 function startRest() {
-  if (!(S.settings.rest > 0)) return;
+  // Sound has to be unlocked by a tap, and this is one.
   if (S.settings.sound) { try { audio ||= new AudioContext(); audio.resume().catch(() => {}); } catch { /* no audio, the bar still shows */ } }
-  S.active.rest = { end: Date.now() + S.settings.rest * 1000, total: S.settings.rest };
+  S.active.rest = { end: Date.now() + restLength() * 1000, total: restLength() };
+  restChanged();
+}
+function restChanged() {
+  saveActive();
+  tick();
+  const r = S.active.rest;
+  if (!S.settings.alerts) return;
+  scheduleAlert(r.end).then((set) => { r.alert = set; saveActive(); })
+    .catch(() => { if (S.active?.rest === r) toast('No connection. This rest will only beep with the app open.'); });
+}
+function stopRest() {
+  const r = S.active?.rest;
+  if (r) { delete S.active.rest; saveActive(); dropAlert(r); }
   tick();
 }
-function stopRest() { if (S.active?.rest) { delete S.active.rest; saveActive(); } tick(); }
-function adjustRest(sec) { const r = S.active.rest; r.end += sec * 1000; r.total = Math.max(1, r.total + sec); saveActive(); tick(); }
+function dropAlert(r) { if (S.settings.alerts && r.alert !== false) { r.alert = false; cancelAlert().catch(() => {}); } }
+function adjustRest(sec) { const r = S.active.rest; r.end += sec * 1000; r.total = Math.max(1, r.total + sec); if (r.end <= Date.now()) stopRest(); else restChanged(); }
+function adjustLength(sec) { setSettings({ rest: Math.min(900, Math.max(15, restLength() + sec)) }); tick(); }
 function beep() {
   if (!S.settings.sound || audio?.state !== 'running') return;
   [0, 0.25, 0.5].forEach((at) => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; g.gain.value = 0.25; o.connect(g).connect(audio.destination); o.start(audio.currentTime + at); o.stop(audio.currentTime + at + 0.15); });
 }
 const restText = h('b.rest-time');
 const restFill = h('span.rest-fill');
-restBar.append(restFill, restText, h('button', { onclick: () => adjustRest(-15) }, '−15'), h('button', { onclick: () => adjustRest(15) }, '+15'), h('button', { onclick: stopRest }, 'Skip'));
+const restIdle = h('span');
+const idleBar = h('div.rest-idle', h('button.btn', { onclick: () => adjustLength(-15), 'aria-label': 'Shorter rest' }, '−15'),
+  h('button.btn.primary.grow', { onclick: startRest }, restIdle), h('button.btn', { onclick: () => adjustLength(15), 'aria-label': 'Longer rest' }, '+15'));
+const runBar = h('div.rest-run', restFill, restText, h('button', { onclick: () => adjustRest(-15) }, '−15'), h('button', { onclick: () => adjustRest(15) }, '+15'), h('button', { onclick: stopRest }, 'Stop'));
+restBar.append(idleBar, runBar);
 function tick() {
   document.querySelectorAll('[data-elapsed]').forEach((el) => { el.textContent = clock((Date.now() - el.dataset.elapsed) / 1000); });
   const r = S.active?.rest;
   if (r) {
     const left = (r.end - Date.now()) / 1000;
     if (left <= 0) { if (left > -3) { beep(); toast('Rest over'); } delete S.active.rest; saveActive(); }
-    else { restText.textContent = clock(Math.ceil(left)); restFill.style.width = Math.min(100, (left / r.total) * 100) + '%'; }
+    else {
+      if (left <= CUTOFF && document.visibilityState === 'visible') dropAlert(r); // the app is open, so it beeps by itself
+      restText.textContent = clock(Math.ceil(left));
+      restFill.style.width = Math.min(100, (left / r.total) * 100) + '%';
+    }
   }
-  const showing = !!S.active?.rest;
-  restBar.hidden = !showing;
-  document.body.classList.toggle('resting', showing);
+  const running = !!S.active?.rest;
+  const idle = !running && !!S.active && location.hash === '#/workout';
+  restIdle.textContent = `Start rest ${clock(restLength())}`;
+  runBar.hidden = !running;
+  idleBar.hidden = !idle;
+  restBar.hidden = !running && !idle;
+  document.body.classList.toggle('resting', running || idle);
 }
+// Back in the app: alerts that already did their job don't need to stay on the lock screen.
+const clearAlerts = () => navigator.serviceWorker?.getRegistration().then((reg) => reg?.getNotifications?.()).then((list) => list?.forEach((n) => n.close())).catch(() => {});
 
 let lock;
 async function keepAwake() {
   if (!S.settings.awake || !S.active || document.visibilityState !== 'visible' || (lock && !lock.released)) return;
   try { lock = await navigator.wakeLock?.request('screen'); } catch { /* not supported or low battery */ }
 }
-document.addEventListener('visibilitychange', () => { tick(); if (location.hash === '#/workout') keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  tick();
+  if (location.hash === '#/workout') keepAwake();
+  if (document.visibilityState === 'visible') clearAlerts();
+});
 
 // ---------- router ----------
 const routes = { '': home, workout, history: historyPage, w: detail, edit, stats, exercises: exerciseList, ex: exercisePage, routine, settings, setup };
@@ -539,7 +592,9 @@ let current = location.hash;
 addEventListener('scroll', () => scrolls.set(current, scrollY), { passive: true });
 let popped = false;
 addEventListener('popstate', () => { popped = true; });
+let ready = false;
 addEventListener('hashchange', () => {
+  if (!ready) return; // still loading: the first render picks up the new address
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   current = location.hash;
   const y = popped && !root.dataset.link ? scrolls.get(current) || 0 : 0;
@@ -551,9 +606,13 @@ document.addEventListener('click', (e) => { if (e.target.closest?.('a[href^="#"]
 
 try {
   await load();
+  ready = true;
+  current = location.hash;
   if (standalone()) navigator.storage?.persist?.();
   render();
   setInterval(tick, 500);
+  refreshAlerts();
+  clearAlerts();
 } catch (e) {
   root.replaceChildren(h('main', empty('Couldn’t open your log', `${e?.message || e}. Close the app and open it again. Private browsing can also block storage.`)));
 }

@@ -63,7 +63,7 @@ export const METRICS = {
 };
 const PR_METRICS = { weight: ['e1rm', 'top'], bodyweight: ['maxReps', 'top'], time: ['longest'] };
 
-// One entry per workout that contains the exercise, oldest first.
+// One entry per workout with working sets of the exercise, oldest first. Warm-up-only sessions don't count.
 export function exerciseHistory(workouts, exId, unit) {
   return workouts
     .filter((w) => w.items.some((it) => it.exId === exId))
@@ -71,7 +71,8 @@ export function exerciseHistory(workouts, exId, unit) {
     .map((w) => {
       const sets = w.items.filter((it) => it.exId === exId).flatMap((it) => it.sets);
       return { workout: w, date: w.start, sets, stats: itemStats({ sets }, w.unit, unit) };
-    });
+    })
+    .filter((x) => x.stats.sets);
 }
 
 // Every record ever set, oldest first. The first session of a lift is the baseline, not a record.
@@ -184,9 +185,9 @@ const cell = (v) => {
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 };
 export function toCSV(workouts, exName) {
-  const rows = [['date', 'workout', 'duration_min', 'exercise', 'set', 'type', 'weight', 'unit', 'reps', 'seconds', 'exercise_note', 'workout_note']];
+  const rows = [['date', 'workout', 'duration_min', 'exercise', 'set', 'type', 'weight', 'unit', 'reps', 'seconds', 'exercise_note', 'workout_note', 'set_note']];
   for (const w of [...workouts].sort((a, b) => a.start - b.start))
     for (const it of w.items) it.sets.forEach((s, i) =>
-      rows.push([localStamp(w.start), w.name, minutes(w), exName(it.exId), i + 1, s.warm ? 'warm-up' : 'working', s.w, s.w == null ? '' : w.unit, s.r, s.t, it.note, w.note]));
+      rows.push([localStamp(w.start), w.name, minutes(w), exName(it.exId), i + 1, s.warm ? 'warm-up' : 'working', s.w, s.w == null ? '' : w.unit, s.r, s.t, it.note, w.note, s.note]));
   return rows.map((r) => r.map(cell).join(',')).join('\n');
 }

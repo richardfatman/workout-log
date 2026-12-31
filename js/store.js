@@ -13,6 +13,7 @@ const DEFAULTS = {
   met: 3.5,
   rest: 120,
   sound: true,
+  alerts: null, // { topic } once rest alerts are on, see push.js
   awake: true,
   shortcut: 'Log Gym Workout',
   autoSend: false,
@@ -91,13 +92,14 @@ export async function setSettings(patch) {
 // ---- backup ----
 export const exportData = () => ({
   app: 'workout-log', version: 1, exportedAt: new Date().toISOString(),
-  settings: S.settings, exercises: S.exercises, routines: S.routines, workouts: S.workouts,
+  settings: { ...S.settings, alerts: null }, // alerts belong to this phone
+  exercises: S.exercises, routines: S.routines, workouts: S.workouts,
 });
 
 const num = (v) => v == null || Number.isFinite(v);
 const validItem = (it) => it && typeof it.exId === 'string';
 const validWorkout = (w) => w && typeof w.id === 'string' && Number.isFinite(w.start) && Number.isFinite(w.end) && ['kg', 'lb'].includes(w.unit)
-  && Array.isArray(w.items) && w.items.every((it) => validItem(it) && Array.isArray(it.sets) && it.sets.every((s) => s && num(s.w) && num(s.r) && num(s.t)));
+  && Array.isArray(w.items) && w.items.every((it) => validItem(it) && Array.isArray(it.sets) && it.sets.every((s) => s && num(s.w) && num(s.r) && num(s.t) && (s.note == null || typeof s.note === 'string')));
 
 // Merges by id: matching records are replaced, nothing already on the phone is deleted.
 export async function importData(d) {
@@ -109,7 +111,7 @@ export async function importData(d) {
     d.workouts.forEach((x) => s('workouts').put(x));
     d.exercises.forEach((x) => s('exercises').put(x));
     d.routines.forEach((x) => s('routines').put(x));
-    if (fresh && d.settings) s('kv').put({ ...DEFAULTS, ...d.settings }, 'settings');
+    if (fresh && d.settings) s('kv').put({ ...DEFAULTS, ...d.settings, alerts: S.settings.alerts }, 'settings');
   });
   await load();
   return d.workouts.length;
